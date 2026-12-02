@@ -162,8 +162,128 @@ a 100%.
 
 ## Parte B - Topologias com a API Python
 
-(a preencher)
+Ficheiros:
+- `topologias/dois_sites.py` - topologia com dois sites ligados por um link WAN
+- `experiencias/medir.py` - script que corre as experiencias e grava o CSV
+- `experiencias/resultados.csv` - resultados das medicoes
 
+### B.1 - Validar o modelo (bw=10, delay=20ms)
+
+Previsao (antes de medir):
+- RTT a1-b1: o delay de 20 ms e aplicado em cada sentido do link s1-s2, por
+  isso o RTT deve ser cerca de 2 x 20 = 40 ms
+- Debito: o link esta limitado a 10 Mbit/s, por isso o iperf deve dar um
+  pouco menos (cerca de 9.5 Mbit/s) por causa dos cabecalhos TCP/IP e do
+  arranque lento do TCP
+
+Medicao (`sudo python3 dois_sites.py`):
+
+```
+mininet> a1 ping -c 10 b1
+rtt min/avg/max/mdev = 40.656/41.388/42.182/0.412 ms
+
+mininet> iperf a1 b1
+*** Results: ['9.44 Mbits/sec', '11.7 Mbits/sec']
+```
+
+| Metrica | Previsto    | Medido      |
+|---------|-------------|-------------|
+| RTT     | ~40 ms      | 41.4 ms     |
+| Debito  | ~9.5 Mbit/s | 9.44 Mbit/s |
+
+A medicao ficou muito perto da previsao. O RTT deu mais 1.4 ms do que o
+previsto por causa do processamento no switch e nas interfaces virtuais
+(os links dos hosts nao tem delay configurado mas nao sao instantaneos).
+
+O debito ficou abaixo de 10 Mbit/s por causa dos cabecalhos e do controlo
+de congestionamento do TCP. O valor do cliente (11.7 Mbit/s) e maior do que
+o link porque o cliente conta os dados que escreveu no socket, incluindo os
+que ainda estavam em buffers. O valor certo e o do servidor (9.44 Mbit/s),
+que conta o que chegou realmente.
+
+### B.2 - Plano de experiencias
+
+Nao corremos as 27 combinacoes. Escolhemos um caso base (bw=10, delay=20ms,
+loss=0) e variamos um parametro de cada vez, mantendo os outros iguais. Assim
+conseguimos ver o efeito de cada parametro sozinho:
+
+- perda: 0, 1 e 5 % (bw=10, delay=20ms)
+- atraso: 5, 20 e 50 ms (bw=10, loss=0)
+- largura de banda: 1, 10 e 100 Mbit/s (delay=20ms, loss=0)
+
+Juntamos ainda 2 experiencias com atraso e perda ao mesmo tempo (delay 5ms e
+50ms com loss=1%), porque a teoria diz que o efeito do atraso no TCP so
+aparece quando ha perdas. No total sao 9 combinacoes, cada uma repetida 3
+vezes (27 medicoes, ~11 minutos), para ver se os resultados sao estaveis.
+
+Para cada combinacao o script cria a rede, faz um pingAll para instalar as
+regras, mede o RTT com `ping -c 10` e o debito com `iperf` durante 10 s, e
+grava tudo no `resultados.csv`. O script nao abre o CLI.
+
+Para repetir: `sudo python3 experiencias/medir.py` (a partir da pasta lab1/)
+
+### B.3 - Resultados e analise
+
+Medias das 3 repeticoes:
+
+| bw (Mbit/s) | delay | loss | RTT medio (ms) | Debito medio (Mbit/s) | Desvio padrao |
+|-------------|-------|------|----------------|-----------------------|---------------|
+| 10          | 20ms  | 0%   | 41.5           | 9.48                  | 0.01          |
+| 10          | 20ms  | 1%   | 41.3           | 4.57                  | 0.65          |
+| 10          | 20ms  | 5%   | 41.5           | 1.41                  | 0.23          |
+| 10          | 5ms   | 0%   | 11.2           | 9.51                  | 0.01          |
+| 10          | 50ms  | 0%   | 101.5          | 9.37                  | 0.01          |
+| 1           | 20ms  | 0%   | 41.5           | 0.96                  | 0.00          |
+| 100         | 20ms  | 0%   | 41.5           | 90.0                  | 0.36          |
+| 10          | 5ms   | 1%   | 10.9           | 9.36                  | 0.09          |
+| 10          | 50ms  | 1%   | 101.4          | 1.97                  | 0.67          |
+
+**Como varia o debito TCP com a perda?**
+
+A perda tem um efeito enorme. So 1% de perda corta o debito para menos de
+metade (9.48 -> 4.57 Mbit/s) e com 5% fica em 1.41 Mbit/s, ou seja, cerca de
+15% da capacidade do link. Isto acontece porque o TCP pensa que cada pacote
+perdido e sinal de congestionamento e reduz a janela de envio para metade.
+Com perdas frequentes a janela nunca chega a crescer o suficiente para
+encher o link.
+
+Com perdas os resultados tambem variam mais entre repeticoes (desvio padrao
+de 0.65 contra 0.01 sem perdas), porque as perdas sao aleatorias.
+
+**Como varia o debito TCP com o atraso (mantendo a largura de banda)?**
+
+Depende de haver perdas ou nao:
+
+- Sem perdas, o atraso quase nao mexe no debito (9.51 / 9.48 / 9.37 Mbit/s
+  para 5 / 20 / 50 ms). A janela do TCP cresce ate encher o link, so demora
+  um pouco mais a la chegar quando o RTT e maior.
+- Com 1% de perda, o atraso tem muito impacto (9.36 / 4.57 / 1.97 Mbit/s).
+  O TCP precisa de pelo menos um RTT para recuperar de cada perda, por isso
+  quanto maior o RTT mais tempo passa com a janela pequena.
+
+Isto confirma a formula de Mathis, que diz que o debito do TCP com perdas e
+aproximadamente:
+
+```
+debito = (MSS / RTT) x (1.22 / sqrt(p))
+```
+
+Ou seja, o debito e inversamente proporcional ao RTT. Passar de 20 para 50 ms
+(RTT 2.45x maior) baixou o debito 2.3x (4.57 -> 1.97), muito perto do que a
+formula preve. Com 5 ms a formula da mais do que 10 Mbit/s, por isso o limite
+passa a ser o proprio link (9.36 Mbit/s).
+
+**Outras observacoes**
+
+- Largura de banda: o debito acompanha sempre o limite do link (0.96 / 9.48 /
+  90.0 Mbit/s), ficando 4 a 10% abaixo por causa dos cabecalhos TCP/IP.
+- O RTT so depende do atraso (cerca de 2 x delay + 1 ms). A perda e a
+  largura de banda nao o alteram.
+- Com loss=5% o ping teve em media 13% de perdas e nao 5%. Isto e porque o
+  Mininet aplica a perda nas duas pontas do link: o pedido e a resposta podem
+  ambos perder-se, por isso a perda de ida e volta e ~1-(0.95 x 0.95) = 9.75%
+  (com so 10 pings o valor varia bastante). Isto tambem quer dizer que o TCP
+  perde ACKs, o que ajuda a explicar porque o debito cai tanto.
 ## Parte C - Sem controlador, regras a mao e controlador remoto
 
 (a preencher)
