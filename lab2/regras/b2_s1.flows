@@ -1,0 +1,7 @@
+# B2 - s1: encaminhamento por MAC de destino para os 4 hosts
+priority=100,dl_dst=00:00:00:00:00:01,actions=output:1
+priority=100,dl_dst=00:00:00:00:00:02,actions=output:2
+priority=100,dl_dst=00:00:00:00:00:03,actions=output:3
+priority=100,dl_dst=00:00:00:00:00:04,actions=output:3
+# ARP: os pedidos sao broadcast (ff:ff:ff:ff:ff:ff), nenhuma regra acima os apanha
+priority=50,arp,actions=flood

@@ -1,0 +1,15 @@
+# D - s1: pipeline com duas tabelas
+# ---------- Tabela 0: controlo de acesso (ACL) ----------
+table=0,priority=200,arp,actions=goto_table:1
+table=0,priority=200,icmp,nw_src=10.0.0.1,nw_dst=10.0.0.3,actions=goto_table:1
+table=0,priority=200,tcp,nw_src=10.0.0.1,nw_dst=10.0.0.3,tp_dst=80,actions=goto_table:1
+table=0,priority=100,ip,nw_src=10.0.0.1,nw_dst=10.0.0.3,actions=drop
+table=0,priority=0,actions=goto_table:1
+# ---------- Tabela 1: encaminhamento por MAC + ARP ----------
+table=1,priority=100,dl_dst=00:00:00:00:00:01,actions=output:1
+table=1,priority=100,dl_dst=00:00:00:00:00:02,actions=output:2
+table=1,priority=100,dl_dst=00:00:00:00:00:03,actions=output:3
+table=1,priority=100,dl_dst=00:00:00:00:00:04,actions=output:3
+table=1,priority=50,arp,actions=flood
+# table-miss: na versao final vai para o controlador (gera PACKET_IN na semana 3)
+table=1,priority=0,actions=CONTROLLER:65535

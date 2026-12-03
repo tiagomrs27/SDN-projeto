@@ -1,0 +1,10 @@
+# C - s1: firewall L3/L4 para o trafego de h1 (10.0.0.1) para h3 (10.0.0.3)
+# Permitidos (prioridade 200): ARP, ICMP e TCP para a porta 80
+priority=200,arp,actions=normal
+priority=200,icmp,nw_src=10.0.0.1,nw_dst=10.0.0.3,actions=normal
+priority=200,tcp,nw_src=10.0.0.1,nw_dst=10.0.0.3,tp_dst=80,actions=normal
+# Bloqueado (prioridade 100): qualquer outro trafego IP de h1 para h3
+# Fica abaixo das permissoes para que estas ganhem quando coincidem
+priority=100,ip,nw_src=10.0.0.1,nw_dst=10.0.0.3,actions=drop
+# Resto da rede (h2, h4, respostas de h3): permitido
+priority=10,actions=normal

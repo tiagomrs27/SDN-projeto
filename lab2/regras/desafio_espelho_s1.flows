@@ -1,0 +1,9 @@
+# Desafio nivel 2 - espelhamento para IDS (s1)
+# Base: encaminhamento por MAC do B2
+priority=100,dl_dst=00:00:00:00:00:01,actions=output:1
+priority=100,dl_dst=00:00:00:00:00:02,actions=output:2
+priority=100,dl_dst=00:00:00:00:00:03,actions=output:3
+priority=100,dl_dst=00:00:00:00:00:04,actions=output:3
+priority=50,arp,actions=flood
+# Trafego IP de h1 para h3: segue para s2 (porta 3) e e copiado para h2 (porta 2)
+priority=300,ip,nw_src=10.0.0.1,nw_dst=10.0.0.3,actions=output:3,output:2

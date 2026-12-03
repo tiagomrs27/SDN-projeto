@@ -1,0 +1,4 @@
+# B1 - s1: encaminhamento por porta, so h1 <-> h3
+# porta 1 = h1, porta 3 = ligacao a s2
+priority=100,in_port=1,actions=output:3
+priority=100,in_port=3,actions=output:1
