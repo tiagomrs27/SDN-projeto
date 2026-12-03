@@ -464,3 +464,108 @@ controlador do Mininet na Parte A, 1.75 ms, porque o Ryu e feito em Python.)
 Comparando com o controlador por omissao do Mininet (Parte A), que instalava
 uma regra para cada fluxo exato (com IPs e tipo ICMP) e com idle_timeout=60,
 o simple_switch_13 do Ryu funciona como um learning switch L2 simples.
+
+
+
+---
+
+## Desafios
+
+### Nivel 1 - Falha de ligacao (linear,4)
+
+    sudo mn --topo linear,4 --mac
+
+    h1 - s1 - s2 - s3 - s4 - h4
+
+Ping continuo de h1 para h4 e, ao fim de 5 s, o link s2-s3 e desligado
+durante 10 s:
+
+    mininet> h1 ping -O -c 40 h4 > /tmp/ping.txt &
+    mininet> py [__import__('time').sleep(5), net.configLinkStatus('s2','s3','down'), __import__('time').sleep(10), net.configLinkStatus('s2','s3','up'), __import__('time').sleep(30)]
+    mininet> sh cat /tmp/ping.txt
+    64 bytes from 10.0.0.4: icmp_seq=1 ttl=64 time=12.0 ms
+    64 bytes from 10.0.0.4: icmp_seq=2 ttl=64 time=2.85 ms
+    ...
+    64 bytes from 10.0.0.4: icmp_seq=6 ttl=64 time=0.126 ms
+    no answer yet for icmp_seq=7
+    no answer yet for icmp_seq=8
+    ...
+    no answer yet for icmp_seq=16
+    64 bytes from 10.0.0.4: icmp_seq=17 ttl=64 time=1.21 ms
+    64 bytes from 10.0.0.4: icmp_seq=18 ttl=64 time=0.128 ms
+    ...
+    64 bytes from 10.0.0.4: icmp_seq=40 ttl=64 time=0.122 ms
+
+    --- 10.0.0.4 ping statistics ---
+    40 packets transmitted, 30 received, 25% packet loss, time 39812ms
+
+Usamos o `py` para fazer tudo num so comando, porque a escrever os comandos
+a mao o ping acabava antes de o link ser desligado.
+
+O que aconteceu:
+- pings 1 a 6: funcionam normalmente (o 1.o e mais lento porque vai ao
+  controlador)
+- pings 7 a 16: perdem-se todos. Sao 10 pings, exatamente os 10 segundos em
+  que o link esteve em baixo
+- a partir do ping 17: volta a funcionar logo que o link e reposto
+
+Na topologia linear so existe um caminho entre h1 e h4, por isso quando o
+link s2-s3 cai nao ha alternativa e todo o trafego se perde. O controlador
+por omissao do Mininet tambem nao faz nada: as regras continuam instaladas
+no switch e mandam os pacotes para a porta que esta em baixo. Quando o link
+volta, as mesmas regras voltam a funcionar e o ping recupera sem o
+controlador ter de intervir.
+
+Para a rede recuperar sozinha seria preciso uma topologia com caminhos
+redundantes e um controlador que detetasse a falha (por exemplo pelos
+eventos de PORT_STATUS) e instalasse regras por outro caminho, ou grupos
+fast_failover no OpenFlow.
+
+### Nivel 2 - Data center em miniatura (fat-tree k=4)
+
+Ficheiro: `topologias/fattree.py`
+
+A fat-tree com k=4 tem 4 pods. Cada pod tem 2 switches de agregacao e 2 de
+edge, e cada edge tem 2 hosts. Por cima ha 4 switches core:
+
+| Camada     | Formula   | Quantidade |
+|------------|-----------|------------|
+| Core       | (k/2)^2   | 4          |
+| Agregacao  | k x k/2   | 8          |
+| Edge       | k x k/2   | 8          |
+| Hosts      | k^3/4     | 16         |
+| Links      |           | 48         |
+
+Ligacoes:
+- cada edge liga as 2 agregacoes do seu pod e a 2 hosts (100 Mbit/s)
+- a agregacao i de cada pod liga aos core i*2 e i*2+1 (10 Mbit/s), por isso
+  cada core fica ligado a uma agregacao de cada pod
+
+Demos dpids explicitos aos switches porque o Mininet tira o dpid dos
+numeros do nome, e c1, a1 e e1 ficavam todos com dpid 1.
+
+Validacao (`sudo python3 fattree.py`):
+
+    *** Validacao: 20 switches (4 core, 8 agregacao, 8 edge), 16 hosts, 48 links
+
+    mininet> net
+    h1 h1-eth0:e1-eth3
+    h2 h2-eth0:e1-eth4
+    ...
+    a1 lo:  a1-eth1:c1-eth1 a1-eth2:c2-eth1 a1-eth3:e1-eth1 a1-eth4:e2-eth1
+    a2 lo:  a2-eth1:c3-eth1 a2-eth2:c4-eth1 a2-eth3:e1-eth2 a2-eth4:e2-eth2
+    ...
+    c1 lo:  c1-eth1:a1-eth1 c1-eth2:a3-eth1 c1-eth3:a5-eth1 c1-eth4:a7-eth1
+    ...
+    e1 lo:  e1-eth1:a1-eth3 e1-eth2:a2-eth3 e1-eth3:h1-eth0 e1-eth4:h2-eth0
+    ...
+
+O `net` confirma a estrutura: o c1 liga a a1, a3, a5 e a7 (uma agregacao
+por pod), o a1 liga a c1, c2, e1 e e2, e o e1 liga a a1, a2, h1 e h2. Os
+links core-agregacao ficaram a 10 Mbit/s e os outros a 100 Mbit/s.
+
+Nao corremos o pingall porque a fat-tree tem muitos ciclos (cada edge tem 2
+caminhos para cima e cada agregacao tem 2 cores). Sem STP ou um controlador
+que conheca a topologia, os pedidos ARP (broadcast) ficavam a circular para
+sempre e criavam uma tempestade de broadcast. E por isso que nos data
+centers reais com fat-tree se usa SDN ou ECMP para escolher os caminhos.
