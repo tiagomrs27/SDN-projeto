@@ -286,4 +286,181 @@ passa a ser o proprio link (9.36 Mbit/s).
   perde ACKs, o que ajuda a explicar porque o debito cai tanto.
 ## Parte C - Sem controlador, regras a mao e controlador remoto
 
-(a preencher)
+### C1 - Rede sem controlador
+
+```
+sudo mn --topo single,3 --mac --controller none
+
+mininet> pingall
+h1 -> X X
+h2 -> X X
+h3 -> X X
+*** Results: 100% dropped (0/6 received)
+
+mininet> sh ovs-ofctl dump-flows s1
+(vazio)
+
+mininet> sh ovs-vsctl get-fail-mode s1
+secure
+```
+
+O pingall falha a 100% porque o switch nao tem nenhuma regra na tabela de
+fluxos e tambem nao tem controlador a quem perguntar o que fazer.
+
+A politica que o switch segue esta definida no fail-mode, que o Mininet poe
+em `secure`. Neste modo, quando o switch nao tem controlador, nao faz nada
+sozinho: so usa as regras que ja tem na tabela. Como a tabela esta vazia,
+todos os pacotes sao descartados (incluindo os pedidos ARP, por isso os
+hosts nem conseguem descobrir os MACs uns dos outros).
+
+A alternativa seria o fail-mode `standalone`, em que o switch passa a
+funcionar como um switch normal de aprendizagem (L2) quando perde o
+controlador.
+
+Isto mostra a ideia principal do SDN: o switch so executa (plano de dados) e
+quem decide e o controlador (plano de controlo). Sem controlador e sem
+regras, o switch nao sabe o que fazer aos pacotes.
+
+### C2 - Fazer de controlador a mao
+
+**Regras por porta**
+
+```
+mininet> sh ovs-ofctl add-flow s1 in_port=1,actions=output:2
+mininet> sh ovs-ofctl add-flow s1 in_port=2,actions=output:1
+mininet> pingall
+h1 -> h2 X
+h2 -> h1 X
+h3 -> X X
+*** Results: 66% dropped (2/6 received)
+
+mininet> sh ovs-ofctl dump-flows s1
+cookie=0x0, duration=19.960s, table=0, n_packets=7, n_bytes=406, in_port="s1-eth1" actions=output:"s1-eth2"
+cookie=0x0, duration=19.939s, table=0, n_packets=7, n_bytes=406, in_port="s1-eth2" actions=output:"s1-eth1"
+```
+
+Com estas duas regras o h1 e o h2 comunicam e o h3 fica isolado, porque nao
+existe nenhuma regra para a porta 3 e o switch descarta os pacotes que nao
+correspondem a nenhuma regra.
+
+Cada regra tem 7 pacotes e nao so os pings entre h1 e h2. Isto acontece
+porque a regra apanha tudo o que entra pela porta 1, sem olhar para o
+destino: pedidos ARP, pings para o h2 e tambem as tentativas do h1 de chegar
+ao h3, que vao parar ao h2 (que as ignora). Na pratica estas regras
+funcionam como um cabo virtual entre a porta 1 e a porta 2.
+
+**Regra unica com actions=normal**
+
+```
+mininet> sh ovs-ofctl del-flows s1
+mininet> sh ovs-ofctl add-flow s1 actions=normal
+mininet> pingall
+h1 -> h2 h3
+h2 -> h1 h3
+h3 -> h1 h2
+*** Results: 0% dropped (6/6 received)
+
+mininet> sh ovs-ofctl dump-flows s1
+cookie=0x0, duration=1.030s, table=0, n_packets=16, n_bytes=1344, actions=NORMAL
+```
+
+**Diferenca entre as duas abordagens**
+
+|                | Regras por porta (`output:N`)        | `actions=normal`                                    |
+|----------------|--------------------------------------|-----------------------------------------------------|
+| Quem decide    | Nos (fazemos de controlador)         | O proprio switch                                    |
+| Como funciona  | Encaminhamento fixo, porta a porta   | Switch L2 normal: aprende MACs e faz flood          |
+| Resultado      | So h1-h2, h3 isolado                 | Todos comunicam                                     |
+| Controlo       | Total, decidimos o que passa         | Nenhum, o switch decide sozinho                     |
+
+Com as regras `output:N` o switch e "burro": faz so o que as regras mandam e
+nos controlamos exatamente quem fala com quem (por isso conseguimos isolar o
+h3). Isto e o modelo SDN, so que feito a mao.
+
+Com `actions=normal` o encaminhamento volta a ser decidido dentro do switch,
+como numa rede tradicional (aprendizagem de MACs). E mais simples e tudo
+funciona, mas perdemos o controlo: nao da para isolar o h3 nem aplicar
+politicas, a nao ser que se juntem regras mais especificas com prioridade
+maior.
+
+### C3 - Controlador remoto (Ryu)
+
+Usamos 3 terminais:
+
+```
+# terminal 1 - controlador
+ryu-manager ryu.app.simple_switch_13
+
+# terminal 2 - captura
+sudo tcpdump -i lo -w ~/lab1-openflow.pcap tcp port 6653
+
+# terminal 3 - rede
+sudo mn --topo single,3 --mac --controller remote,ip=127.0.0.1,port=6653 --switch ovsk,protocols=OpenFlow13
+```
+
+Ping e regras instaladas:
+
+```
+mininet> h1 ping -c 3 h2
+64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=12.7 ms
+64 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.384 ms
+64 bytes from 10.0.0.2: icmp_seq=3 ttl=64 time=0.115 ms
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+n_packets=4, n_bytes=336, priority=1,in_port="s1-eth2",dl_src=00:00:00:00:00:02,dl_dst=00:00:00:00:00:01 actions=output:"s1-eth1"
+n_packets=3, n_bytes=238, priority=1,in_port="s1-eth1",dl_src=00:00:00:00:00:01,dl_dst=00:00:00:00:00:02 actions=output:"s1-eth2"
+n_packets=3, n_bytes=182, priority=0 actions=CONTROLLER:65535
+```
+
+Saida do Ryu (um `packet in` por cada PACKET_IN, formato: dpid origem destino porta):
+
+```
+packet in 1 00:00:00:00:00:01 ff:ff:ff:ff:ff:ff 1
+packet in 1 00:00:00:00:00:02 00:00:00:00:00:01 2
+packet in 1 00:00:00:00:00:01 00:00:00:00:00:02 1
+```
+
+**Mensagens OpenFlow no Wireshark (filtro `openflow_v4`)**
+
+Primeiro, quando o switch se liga ao controlador:
+
+1. `OFPT_HELLO` (nos dois sentidos) - negociam a versao do OpenFlow (1.3)
+2. `OFPT_FEATURES_REQUEST` / `OFPT_FEATURES_REPLY` - o controlador pergunta
+   ao switch quem e (datapath id, numero de tabelas, capacidades)
+3. `OFPT_PORT_STATUS` e `OFPT_MULTIPART_REQUEST (PORT_DESC)` - informacao
+   sobre as portas do switch
+4. `OFPT_FLOW_MOD` - o Ryu instala logo a regra table-miss (prioridade 0,
+   `actions=CONTROLLER`)
+5. `OFPT_ECHO_REQUEST` / `OFPT_ECHO_REPLY` - keepalive periodico para ver se
+   a ligacao continua ativa
+
+Depois, quando o h1 faz o primeiro ping:
+
+| Pacote | Mensagem   | O que e                                                        |
+|--------|------------|----------------------------------------------------------------|
+| 32     | PACKET_IN  | ARP request do h1 (broadcast), sem regra no switch              |
+| 34     | PACKET_OUT | O Ryu manda fazer flood. Nao ha FLOW_MOD porque e broadcast     |
+| 36     | PACKET_IN  | ARP reply do h2 para o h1                                       |
+| 37     | FLOW_MOD   | O Ryu ja conhece os dois MACs e instala a regra h2 -> h1        |
+| 39     | PACKET_OUT | O ARP reply segue para o h1                                     |
+| 41     | PACKET_IN  | Primeiro echo request (ICMP) do h1 para o h2                    |
+| 42     | FLOW_MOD   | Regra h1 -> h2                                                  |
+
+A partir daqui nao ha mais PACKET_IN: o echo reply e os pings 2 e 3 usam as
+regras que ja estao no switch. Por isso o primeiro ping demorou 12.7 ms e os
+outros menos de 0.4 ms. (Com o Ryu o primeiro ping e mais lento do que com o
+controlador do Mininet na Parte A, 1.75 ms, porque o Ryu e feito em Python.)
+
+**Regras instaladas pelo Ryu**
+
+- `priority=0, actions=CONTROLLER` - regra table-miss. Tudo o que nao
+  corresponde a outra regra vai para o controlador. No OpenFlow 1.3 sem esta
+  regra o switch descartava os pacotes. Tem 3 pacotes, que sao os 3 PACKET_IN.
+- `priority=1` com `in_port`, `dl_src` e `dl_dst` - uma regra por cada par de
+  MACs e sentido. Sao regras so de nivel 2 (MACs), por isso servem para todo
+  o trafego entre esses hosts (ARP, ICMP, TCP...). Nao tem idle_timeout, por
+  isso ficam permanentes.
+
+Comparando com o controlador por omissao do Mininet (Parte A), que instalava
+uma regra para cada fluxo exato (com IPs e tipo ICMP) e com idle_timeout=60,
+o simple_switch_13 do Ryu funciona como um learning switch L2 simples.
