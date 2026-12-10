@@ -1,201 +1,303 @@
-# TP1 Cibersegurança: API6:2023, Unrestricted Access to Sensitive Business Flows
+# Lab 2 – OVS e regras OpenFlow à mão
 
-Demonstração prática em ambiente local e controlado: uma loja com stock limitado ("drop") cujo fluxo de compra é abusado por automação, primeiro sem defesas, depois com defesas, e por fim com um ataque adaptado que contorna as defesas.
+Virtualização de Redes e SDN – ERSC – ESTG IPVC – 2026/2027
 
-> **Aviso:** projeto didático. Correr apenas em ambiente local. Não usar contra sistemas reais.
-
-## Ideia central
-
-Cada pedido do bot é válido (autenticado, bem formado). Não há nenhum erro técnico a explorar: o problema é que o fluxo de compra não tem controlos de negócio proporcionais ao seu valor. É por isso que o risco é difícil de detetar com ferramentas clássicas.
-
-| Ato | Cenário | Resultado esperado |
-|---|---|---|
-| 1 | Loja sem defesas, bot com 1 conta | O bot compra os 100 bilhetes em cerca de 1 s |
-| 2 | Loja com defesas, o mesmo bot | 0 compras, pedidos bloqueados (403/429). O humano compra |
-| 3 | Loja com defesas, enxame de 20 containers (bot2) | O enxame esgota o stock mesmo com as defesas ligadas |
-
-## Ambiente
-
-| Item | Valor |
-|---|---|
-| Sistema | Windows com WSL2, Ubuntu 24.04 LTS |
-| Docker | Docker Desktop com integração WSL2 (versões em `evidences/versoes.txt`) |
-| Imagem das aplicações | `python:3.12-slim` |
-| Dependências da loja | `flask==3.0.3` (SQLite incluído no Python) |
-| Dependências dos bots | `requests==2.32.3` |
-| Porta | `5000` (loja) |
-
-Para gerar o ficheiro de versões:
-
-```bash
-mkdir -p evidences
-{
-  echo "# Ambiente (gerado em $(date))"
-  lsb_release -d
-  uname -r
-  docker --version
-  docker compose version
-  python3 --version
-  git --version
-  docker compose exec loja python --version
-  docker compose exec loja pip freeze
-} > evidences/versoes.txt 2>&1
-```
-
-## Estrutura
+Topologia usada em todo o lab (`topologias/lab2.py`), arrancada a partir da pasta `lab2/` com:
 
 ```
-tp1-api6/
-├── docker-compose.yml     serviços: loja, bot, bot2 (os bots só arrancam a pedido)
-├── .env                   DEFENSES=on|off (lido automaticamente pelo Compose)
-├── .env.example           modelo do .env, com os parâmetros opcionais
-├── loja/
-│   ├── app.py             API Flask (register, login, stock, buy, admin)
-│   ├── templates/index.html   página com o contador de stock ao vivo
-│   ├── Dockerfile
-│   └── requirements.txt
-├── bot/
-│   ├── bot.py             Ato 1 e 2: uma conta, várias threads
-│   ├── bot2.py            Ato 3: várias contas por container, espera a idade mínima
-│   ├── Dockerfile
-│   └── requirements.txt
-├── detect.py              deteção por utilizador e por IP (rajadas)
-├── detect_agregado.py     deteção agregada (muitas contas novas / compradores)
-├── run_swarm.sh           lança N containers do bot2 em paralelo
-├── run_all.sh             corre os 3 atos R vezes e gera a tabela de resultados
-├── diag*.py               scripts de diagnóstico usados na análise do Ato 3
-├── logs/                  access.jsonl e saídas dos ensaios (não vai para o git)
-├── data/                  base de dados SQLite (não vai para o git)
-└── evidences/             evidências guardadas (logs, ensaios, versões)
+sudo python3 topologias/lab2.py
 ```
 
-## Como arrancar
-
-```bash
-cd ~/tp1-api6
-cp .env.example .env          # só se o .env ainda não existir
-docker compose up -d --build loja
-docker compose logs loja | grep "Loja a arrancar" | tail -1
-```
-
-A linha final tem de mostrar o modo (`DEFENSES=on` ou `DEFENSES=off`). Abrir **http://localhost:5000** no browser para ver a loja.
-
-### Alternar entre sem defesas e com defesas
-
-O valor fica no ficheiro `.env`, para não se perder entre comandos. Depois de o alterar, recriar a loja:
-
-```bash
-echo "DEFENSES=off" > .env        # Ato 1: loja vulnerável
-# ou
-echo "DEFENSES=on" > .env         # Ato 2 e 3: defesas ligadas
-docker compose up -d --force-recreate loja
-sleep 3
-docker compose exec loja printenv DEFENSES     # confirmar antes de atacar
-```
-
-Confirmar sempre o modo antes de cada ensaio: um modo errado invalida o resultado.
-
-### Parâmetros das defesas (opcionais, no `.env`)
-
-| Variável | Por defeito | Efeito |
-|---|---|---|
-| `IDADE_MIN_CONTA` | 3 | Segundos que uma conta nova espera antes de poder comprar |
-| `MAX_POR_CONTA` | 2 | Bilhetes por conta |
-| `RATE_BUY` | 5 | Pedidos `/buy` por utilizador por janela |
-| `RATE_JANELA` | 60 | Janela do rate limit (s) |
-| `MAX_REGISTOS_IP` | 3 | Registos por IP por janela |
-| `JANELA_REGISTO` | 600 | Janela dos registos (s) |
-
-## Como correr cada ato
-
-```bash
-# Repor o stock e limpar o log antes de cada ensaio
-rm -f logs/access.jsonl
-curl -X POST localhost:5000/admin/reset
-```
-
-**Ato 1 (DEFENSES=off):**
-```bash
-docker compose run --rm --no-deps bot --url http://loja:5000 --accounts 1 --threads 20 --reset | tee logs/ato1_bot.txt
-```
-
-**Ato 2 (DEFENSES=on), o mesmo bot:**
-```bash
-docker compose run --rm --no-deps bot --url http://loja:5000 --accounts 1 --threads 20 --reset | tee logs/ato2_bot.txt
-```
-Usar `--no-deps` para o Compose não recriar a loja com a configuração por defeito.
-
-**Ato 3 (DEFENSES=on), enxame:**
-```bash
-./run_swarm.sh 20 | tee logs/ato3_resultado.txt
-```
-Cada container regista 3 contas, espera 3,5 s e compra 2 bilhetes por conta. Com 20 containers são 60 contas e até 120 tentativas para 100 bilhetes.
-
-**Os três atos, 3 repetições cada, com tabela-resumo** (demora alguns minutos; não usar o browser entretanto):
-```bash
-./run_all.sh 3
-cat evidences/ensaios/resumo.md
-```
-
-### Deteção sobre os logs
-
-```bash
-python3 detect.py logs/access.jsonl             # por utilizador (rajada) e por IP (registos)
-python3 detect_agregado.py logs/access.jsonl    # agregada (muitas contas novas e compradores)
-```
-
-Cada pedido deixa uma linha em `logs/access.jsonl`, com o motivo do bloqueio quando existe:
-```bash
-grep -o '"motivo": "[a-z_]*"' logs/access.jsonl | sort | uniq -c
-```
-
-## Defesas implementadas (`DEFENSES=on`)
-
-| Camada | O que faz | Resposta | Motivo no log |
+| Host | IP | MAC | Ligado a |
 |---|---|---|---|
-| Rate limit por utilizador | Máx. 5 pedidos `/buy` por minuto por conta | 429 | `rate_limit_utilizador` |
-| Limite de negócio | Máx. 2 bilhetes por conta | 403 | `limite_por_conta` |
-| Fricção no registo | Máx. 3 registos por IP em 10 min | 429 | `limite_registos_ip` |
-| Idade mínima da conta | A conta só compra 3 s depois de criada | 403 | `conta_recente` |
+| h1 | 10.0.0.1 | 00:00:00:00:00:01 | s1, porta 1 |
+| h2 | 10.0.0.2 | 00:00:00:00:00:02 | s1, porta 2 |
+| h3 | 10.0.0.3 | 00:00:00:00:00:03 | s2, porta 1 |
+| h4 | 10.0.0.4 | 00:00:00:00:00:04 | s2, porta 2 |
+| s1 ↔ s2 | — | — | porta 3 de cada switch |
 
-O rate limit é a primeira camada e esconde as restantes: só os primeiros pedidos de cada conta chegam às camadas seguintes. Para as ver isoladas é preciso relaxar as anteriores (por exemplo `IDADE_MIN_CONTA=0` no `.env`, ou `RATE_BUY` alto).
+Sem regras, o `pingall` falha por completo, porque os switches não têm controlador nem regras instaladas:
 
-## Resultados (3 repetições por ato)
-
-| Ato | Cenário | Tempo | Bilhetes do atacante | `detect.py` | `detect_agregado.py` |
-|---|---|---|---|---|---|
-| 1 | Sem defesas, 1 conta | 1,04 / 1,07 / 1,09 s | 100 / 100 / 100 | 1 alerta (bot) | 0 |
-| 2 | Com defesas, 1 conta | 4,77 / 7,42 / 7,39 s | 0 / 0 / 0 (2000 pedidos enviados, todos bloqueados) | 1 alerta (bot) | 0 |
-| 3 | Com defesas, enxame de 20 containers | 12 / 11 / 13 s | 100 / 79 / 100 (50 / 43 / 51 contas com compras) | **0** | **2** |
-
-Leitura: as defesas travam o ataque simples. O enxame contorna-as, e a deteção por utilizador não o vê, porque cada conta faz só 2 pedidos. A deteção agregada vê-o e não alerta nos atos 1 e 2.
-
-Os ficheiros completos de cada ensaio estão em `evidences/ensaios/`.
-
-## Limitações conhecidas
-
-- **Rotas `/admin/reset` e `/admin/stats` sem autenticação.** Aceitável numa demo local. Em produção ficariam fora da API pública e autenticadas.
-- **Rate limit e contadores em memória.** Perdem-se ao reiniciar o container e não funcionam com várias instâncias. Em produção usar um armazenamento partilhado, como o Redis.
-- **Servidor de desenvolvimento do Flask** (o aviso a vermelho no arranque). Em produção usar `gunicorn` atrás de um proxy.
-- **Limite por IP.** Funciona porque cada container do enxame tem o seu IP. Num atacante real os IPs vêm de proxies residenciais ou botnets, e o controlo não chega.
-- **Deteção.** O `detect.py` apanha o bot de uma conta, mas também alertou o utilizador humano que clicou várias vezes (falso positivo). O limiar tem de ser calibrado. A regra por utilizador não vê o enxame (falso negativo). A regra agregada tem custo: num lançamento real muitos utilizadores legítimos também se registam e compram ao mesmo tempo, por isso a resposta deve ser gradual (pedir verificação adicional antes de bloquear).
-- **Variabilidade do Ato 3.** O ataque é probabilístico: em duas de oito corridas o enxame obteve menos de 100 bilhetes (79 numa delas). Na única corrida anómala cujo log foi guardado há um recuo de 3,7 s nos timestamps, seguido de recusas por `conta_recente`. Numa corrida monitorizada o relógio do ambiente (WSL2) recuou três vezes cerca de 3,7 s. A explicação é coerente com os dados mas não foi provada para a segunda ocorrência, cujo log não foi guardado. Como a idade da conta é calculada com `time.time()`, a melhoria seria usar um relógio monotónico (`time.monotonic()`).
-
-## Melhorias propostas
-
-1. Verificação forte na criação de conta (email ou telemóvel) e antiguidade mínima da conta.
-2. Deteção agregada com limiares calibrados e resposta gradual.
-3. Desafio de verificação humana (CAPTCHA ou prova de trabalho) no fluxo de compra.
-4. Alterar o modelo de negócio do fluxo: fila de espera ou sorteio, em vez de "o mais rápido ganha".
-5. Contadores num armazenamento partilhado e relógio monotónico.
-
-## Reprodução a partir do zero
-
-```bash
-git clone <repositório> tp1-api6 && cd tp1-api6
-cp .env.example .env
-mkdir -p data logs
-docker compose up -d --build loja
-docker compose build bot bot2
-./run_all.sh 3
 ```
+mininet> pingall
+*** Results: 100% dropped (0/12 received)
+```
+
+---
+
+## Parte A – Anatomia de uma regra
+
+### A.1 – `dump-flows` depois do primeiro ping
+
+Regras instaladas:
+
+```
+sh ovs-ofctl -O OpenFlow13 add-flow s1 "priority=100,in_port=1,actions=output:2"
+sh ovs-ofctl -O OpenFlow13 add-flow s1 "priority=100,in_port=2,actions=output:1"
+```
+
+```
+mininet> h1 ping -c 3 h2
+64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.773 ms
+64 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.069 ms
+64 bytes from 10.0.0.2: icmp_seq=3 ttl=64 time=0.088 ms
+3 packets transmitted, 3 received, 0% packet loss
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ cookie=0x0, duration=18.717s, table=0, n_packets=5, n_bytes=378, priority=100,in_port="s1-eth1" actions=output:"s1-eth2"
+ cookie=0x0, duration=13.489s, table=0, n_packets=5, n_bytes=378, priority=100,in_port="s1-eth2" actions=output:"s1-eth1"
+```
+
+| Campo | Valor (1.ª regra) | Significado |
+|---|---|---|
+| `table=0` | 0 | A regra está na tabela 0, onde começa o pipeline |
+| `priority=100` | 100 | Prioridade usada quando várias regras coincidem |
+| `in_port="s1-eth1"` | porta 1 | Match: apanha tudo o que entra pela porta do h1 |
+| `actions=output:"s1-eth2"` | porta 2 | Envia esses pacotes para a porta do h2 |
+| `n_packets` / `n_bytes` | 5 / 378 | Pacotes e bytes apanhados pela regra |
+| `duration` | 18.7 s | Tempo desde que a regra foi instalada |
+
+**Porque 5 pacotes e 378 bytes em cada sentido?** O ping enviou 3 pedidos ICMP e recebeu 3 respostas, mas antes disso houve resolução ARP. Em cada sentido passaram 3 pacotes ICMP (98 bytes cada, ou seja 294 bytes) e 2 pacotes ARP (42 bytes cada, ou seja 84 bytes): 3 + 2 = 5 pacotes e 294 + 84 = 378 bytes. As regras por porta não distinguem protocolos, por isso apanham tanto o ICMP como o ARP. Ao contrário do lab 1, aqui não há controlador: o primeiro pacote não é mais lento por ir ao controlador, porque as regras já estavam instaladas antes do ping.
+
+### A.2 – Regra de prioridade 200 com `idle_timeout=10`
+
+```
+sh ovs-ofctl -O OpenFlow13 add-flow s1 "priority=200,in_port=1,idle_timeout=10,actions=drop"
+```
+
+```
+mininet> h1 ping -c 3 h2
+3 packets transmitted, 0 received, 100% packet loss
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ cookie=0x0, duration=138.331s, table=0, n_packets=5, n_bytes=378, priority=100,in_port="s1-eth2" actions=output:"s1-eth1"
+ cookie=0x0, duration=25.722s, table=0, n_packets=0, n_bytes=0, priority=100,in_port="s1-eth1" actions=output:"s1-eth2"
+ cookie=0x0, duration=22.281s, table=0, n_packets=6, n_bytes=420, idle_timeout=10, priority=200,in_port="s1-eth1" actions=drop
+```
+
+**Porque falha o ping:** os pacotes do h1 coincidem com duas regras, a de prioridade 100 (`output:2`) e a de prioridade 200 (`drop`). Ganha sempre a de prioridade mais alta, por isso tudo o que o h1 envia é descartado. Os contadores confirmam isto: a regra de drop tem `n_packets=6` (3 pedidos ICMP de 98 bytes e 3 pedidos ARP de 42 bytes, num total de 420 bytes), enquanto a regra `in_port=1,output:2` ficou com `n_packets=0`, porque nenhum pacote lá chegou.
+
+**O que acontece passados 10 segundos:** o `idle_timeout=10` faz com que o switch apague a regra automaticamente depois de 10 segundos sem nenhum pacote que lhe corresponda. Enquanto o h1 continua a tentar resolver o ARP, o contador é refrescado e a regra mantém-se. Quando o h1 deixa de enviar, a regra desaparece sozinha, sem ninguém lhe tocar. A partir daí volta a valer a regra de prioridade 100 e o ping funciona outra vez:
+
+```
+mininet> h1 ping -c 3 h2
+64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.494 ms
+64 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.070 ms
+64 bytes from 10.0.0.2: icmp_seq=3 ttl=64 time=0.103 ms
+3 packets transmitted, 3 received, 0% packet loss
+```
+
+**Contadores por porta (`dump-ports`)**, depois do ping bloqueado:
+
+```
+port "s1-eth1": rx pkts=8, bytes=672, drop=0 ...  tx pkts=5, bytes=378
+port "s1-eth2": rx pkts=5, bytes=378, drop=0 ...  tx pkts=5, bytes=378
+port "s1-eth3": rx pkts=0, bytes=0 ...            tx pkts=0, bytes=0
+```
+
+A porta 1 recebeu mais 3 pacotes do que a porta 2 enviou (672 − 378 = 294 bytes, ou seja 3 pacotes ICMP de 98 bytes). São os pings descartados pela regra de prioridade 200. O campo `drop=0` da porta não os conta, porque refere-se a descartes da própria interface e não a descartes feitos por regras OpenFlow. A porta 3 (ligação a s2) está a zero, porque nenhuma regra envia tráfego para lá.
+
+### A.3 – O que apagou `del-flows s1 "in_port=1"`
+
+```
+mininet> sh ovs-ofctl -O OpenFlow13 del-flows s1 "in_port=1"
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ cookie=0x0, duration=59.242s, table=0, n_packets=5, n_bytes=378, priority=100,in_port="s1-eth2" actions=output:"s1-eth1"
+```
+
+O `del-flows` com um match apaga **todas** as regras cujo match inclua `in_port=1`, independentemente da prioridade e das ações. Foi apagada a regra `priority=100,in_port=1,actions=output:2` e teria sido apagada também a regra de drop, se ainda existisse (já tinha expirado pelo `idle_timeout`). Ficou apenas a regra `in_port=2,actions=output:1`, porque o seu match não inclui `in_port=1`. Para apagar só uma regra específica, com a mesma prioridade e o mesmo match exato, seria preciso usar `del-flows --strict`.
+
+---
+
+## Parte B – Encaminhamento L2 à mão
+
+Em cada passo, as tabelas foram limpas com `del-flows s1` e `del-flows s2` e as regras aplicadas de uma vez a partir dos ficheiros em `regras/`:
+
+```
+sh ovs-ofctl -O OpenFlow13 add-flows s1 regras/<passo>_s1.flows
+sh ovs-ofctl -O OpenFlow13 add-flows s2 regras/<passo>_s2.flows
+```
+
+### B.1 – Encaminhamento por porta (só h1 ↔ h3)
+
+`regras/b1_s1.flows`:
+```
+priority=100,in_port=1,actions=output:3
+priority=100,in_port=3,actions=output:1
+```
+
+`regras/b1_s2.flows`:
+```
+priority=100,in_port=1,actions=output:3
+priority=100,in_port=3,actions=output:1
+```
+
+```
+mininet> pingall
+h1 -> X h3 X
+h2 -> X X X
+h3 -> h1 X X
+h4 -> X X X
+*** Results: 83% dropped (2/12 received)
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ n_packets=18, n_bytes=924, priority=100,in_port="s1-eth1" actions=output:"s1-eth3"
+ n_packets=12, n_bytes=672, priority=100,in_port="s1-eth3" actions=output:"s1-eth1"
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s2
+ n_packets=12, n_bytes=672, priority=100,in_port="s2-eth1" actions=output:"s2-eth3"
+ n_packets=18, n_bytes=924, priority=100,in_port="s2-eth3" actions=output:"s2-eth1"
+```
+
+Só o h1 e o h3 comunicam, e os outros hosts ficam isolados, porque as suas portas não têm regras. Foram precisas **2 regras por switch**.
+
+A regra `in_port=1` de s1 apanhou mais 6 pacotes do que a regra no sentido contrário (924 − 672 = 252 bytes = 6 × 42 bytes de ARP). São os pedidos ARP do h1 à procura do h2 e do h4 durante o `pingall`. Como a regra envia **tudo** o que entra pela porta 1 para a porta 3, sem olhar para o destino, esses pedidos chegaram ao h3, que os ignorou. Esta é a principal limitação do encaminhamento por porta: não distingue destinos.
+
+### B.2 – Encaminhamento por MAC de destino + ARP
+
+`regras/b2_s1.flows`:
+```
+priority=100,dl_dst=00:00:00:00:00:01,actions=output:1
+priority=100,dl_dst=00:00:00:00:00:02,actions=output:2
+priority=100,dl_dst=00:00:00:00:00:03,actions=output:3
+priority=100,dl_dst=00:00:00:00:00:04,actions=output:3
+priority=50,arp,actions=flood
+```
+
+`regras/b2_s2.flows`:
+```
+priority=100,dl_dst=00:00:00:00:00:01,actions=output:3
+priority=100,dl_dst=00:00:00:00:00:02,actions=output:3
+priority=100,dl_dst=00:00:00:00:00:03,actions=output:1
+priority=100,dl_dst=00:00:00:00:00:04,actions=output:2
+priority=50,arp,actions=flood
+```
+
+```
+mininet> pingall
+h1 -> h2 h3 h4
+h2 -> h1 h3 h4
+h3 -> h1 h2 h4
+h4 -> h1 h2 h3
+*** Results: 0% dropped (12/12 received)
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ n_packets=8, n_bytes=672, priority=100,dl_dst=00:00:00:00:00:01 actions=output:"s1-eth1"
+ n_packets=8, n_bytes=672, priority=100,dl_dst=00:00:00:00:00:02 actions=output:"s1-eth2"
+ n_packets=4, n_bytes=392, priority=100,dl_dst=00:00:00:00:00:03 actions=output:"s1-eth3"
+ n_packets=4, n_bytes=392, priority=100,dl_dst=00:00:00:00:00:04 actions=output:"s1-eth3"
+ n_packets=5, n_bytes=210, priority=50,arp actions=FLOOD
+```
+
+Foram precisas **5 regras por switch**: uma por cada MAC de destino e uma para o ARP.
+
+**Porque é precisa a regra de ARP:** antes de enviar um ping, o host tem de descobrir o MAC do destino. Para isso envia um pedido ARP para o endereço de broadcast `ff:ff:ff:ff:ff:ff`. Nenhuma das regras por MAC apanha esse endereço, por isso, sem a regra de ARP, o pedido é descartado e o ping nunca chega a ser enviado. A regra `arp,actions=flood` envia os pedidos ARP para todas as portas, para que o host certo os receba e responda. A regra de ARP de s1 apanhou 5 pacotes (5 × 42 = 210 bytes), que são os pedidos broadcast do `pingall`.
+
+Para o confirmar, retirámos a regra de ARP dos dois switches e apagámos a cache ARP do h1:
+
+```
+mininet> sh ovs-ofctl -O OpenFlow13 del-flows s1 arp
+mininet> sh ovs-ofctl -O OpenFlow13 del-flows s2 arp
+mininet> h1 ip neigh flush all
+mininet> h1 ping -c 2 h3
+From 10.0.0.1 icmp_seq=1 Destination Host Unreachable
+From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
+2 packets transmitted, 0 received, +2 errors, 100% packet loss
+```
+
+O h1 não consegue resolver o MAC do h3 e o ping falha, embora as regras por MAC continuem lá.
+
+### B.3 – Regra por omissão
+
+Aos ficheiros do B.2 foi acrescentada, em cada switch, a regra:
+
+```
+priority=0,actions=drop
+```
+
+(ficheiros `regras/b3_s1.flows` e `regras/b3_s2.flows`)
+
+**1.º teste – ping para um IP que não existe:**
+
+```
+mininet> h1 ping -c 3 10.0.0.9
+From 10.0.0.1 icmp_seq=1 Destination Host Unreachable
+3 packets transmitted, 0 received, +3 errors, 100% packet loss
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ n_packets=3, n_bytes=126, priority=50,arp actions=FLOOD
+ n_packets=0, n_bytes=0, priority=0 actions=drop
+```
+
+A regra de drop ficou com **0 pacotes**. Como ninguém tem o IP 10.0.0.9, o h1 nunca recebe resposta ARP e por isso nunca chega a enviar os pings. Só enviou 3 pedidos ARP (3 × 42 = 126 bytes), que foram apanhados pela regra de ARP.
+
+**2.º teste – com um MAC falso para 10.0.0.9:**
+
+```
+mininet> h1 arp -s 10.0.0.9 00:00:00:00:00:09
+mininet> h1 ping -c 5 10.0.0.9
+5 packets transmitted, 0 received, 100% packet loss
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ n_packets=0, n_bytes=0, priority=100,dl_dst=00:00:00:00:00:01 actions=output:"s1-eth1"
+ n_packets=0, n_bytes=0, priority=100,dl_dst=00:00:00:00:00:02 actions=output:"s1-eth2"
+ n_packets=0, n_bytes=0, priority=100,dl_dst=00:00:00:00:00:03 actions=output:"s1-eth3"
+ n_packets=0, n_bytes=0, priority=100,dl_dst=00:00:00:00:00:04 actions=output:"s1-eth3"
+ n_packets=3, n_bytes=126, priority=50,arp actions=FLOOD
+ n_packets=5, n_bytes=490, priority=0 actions=drop
+```
+
+Com uma entrada ARP estática, o h1 já envia os pings, com MAC de destino `00:00:00:00:00:09`. Nenhuma regra por MAC corresponde a esse endereço, por isso os pacotes caem na regra por omissão. Ela descartou **5 pacotes / 490 bytes**, exatamente os 5 pings (5 × 98 bytes).
+
+### Respostas da Parte B
+
+**1. Ficheiros e número de regras**
+
+| Passo | s1 | s2 | Ficheiros |
+|---|---|---|---|
+| B.1 – por porta (h1 ↔ h3) | 2 | 2 | `b1_s1.flows`, `b1_s2.flows` |
+| B.2 – por MAC + ARP | 5 | 5 | `b2_s1.flows`, `b2_s2.flows` |
+| B.3 – B.2 + regra por omissão | 6 | 6 | `b3_s1.flows`, `b3_s2.flows` |
+
+**2. Vantagem do encaminhamento por MAC quando se acrescenta um host**
+
+No encaminhamento por porta, cada regra liga uma porta de entrada a uma porta de saída, ou seja, descreve pares de hosts. Para acrescentar um host novo é preciso rever as regras de todas as portas que comunicam com ele, e o número de regras cresce com o número de pares. No encaminhamento por MAC, cada regra só diz "para chegar a este MAC, sai por esta porta", independentemente de onde vem o pacote. Acrescentar um host novo é apenas acrescentar uma regra em cada switch, com o MAC dele e a porta na sua direção, sem tocar em nenhuma regra existente. O número de regras cresce de forma linear com o número de hosts.
+
+**3. O que faria um switch "de verdade" sem as regras de ARP**
+
+Um switch Ethernet tradicional é um switch de aprendizagem. Quando recebe um broadcast, como um pedido ARP, envia-o automaticamente por todas as portas (flooding). Ao mesmo tempo, aprende o MAC de origem de cada pacote e a porta por onde entrou, e preenche a sua tabela MAC sozinho. Por isso não precisa de nenhuma regra manual. Numa rede SDN, o switch não toma decisões próprias: quem faz esse trabalho é o **controlador**. Quando chega um pacote sem regra (por exemplo, o primeiro pedido ARP), o switch envia-o ao controlador (PACKET_IN). O controlador decide o que fazer, por exemplo inundar o pedido ou responder diretamente, e instala as regras necessárias (FLOW_MOD). Nesta parte fomos nós a fazer de controlador.
+
+---
+
+## Desafio (nível 1) – Mínimo de regras
+
+A rede completa da Parte B pode funcionar com **uma única regra por switch**:
+
+`regras/desafio_minimo_s1.flows` e `regras/desafio_minimo_s2.flows`:
+```
+priority=10,actions=flood
+```
+
+```
+mininet> pingall
+h1 -> h2 h3 h4
+h2 -> h1 h3 h4
+h3 -> h1 h2 h4
+h4 -> h1 h2 h3
+*** Results: 0% dropped (12/12 received)
+
+mininet> sh ovs-ofctl -O OpenFlow13 dump-flows s1
+ cookie=0x0, duration=23.596s, table=0, n_packets=48, n_bytes=3360, priority=10 actions=FLOOD
+```
+
+A ação `flood` envia cada pacote por todas as portas do switch, exceto aquela por onde entrou. Assim, qualquer pacote acaba por chegar a todos os hosts, incluindo o destino, e o ARP também funciona sem uma regra própria.
+
+**Comparação:**
+
+| Versão | Regras por switch | Hosts ligados | Para onde vai cada pacote |
+|---|---|---|---|
+| Por porta (B.1) | 2 | Só h1 ↔ h3 | Para a porta definida, sem olhar para o destino |
+| Por porta, rede completa | 3 | Todos | Cada porta de entrada tem de sair pelas outras duas, o que equivale a um flood |
+| Por MAC (B.2) | 5 | Todos | Só para a porta do destino |
+| Flood (desafio) | 1 | Todos | Para todas as portas |
+
+A versão com flood usa o menor número de regras, mas tem custos. Cada pacote chega a todos os hosts, e não apenas ao destino. Isso desperdiça largura de banda e deixa qualquer host ver o tráfego dos outros, o que é um problema de privacidade e de segurança. Além disso, só funciona porque esta topologia não tem ciclos: numa rede com ciclos, como o anel do lab 1, o flood faria os pacotes circular indefinidamente (uma broadcast storm). O encaminhamento por MAC precisa de mais regras, mas envia cada pacote apenas para onde ele tem de ir.
