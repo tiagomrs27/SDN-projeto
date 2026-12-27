@@ -1,0 +1,54 @@
+loading app apps/firewall.py
+loading app ryu.controller.ofp_handler
+instantiating app apps/firewall.py of Firewall
+instantiating app ryu.controller.ofp_handler of OFPHandler
+  ACL s2: {'proto': 'tcp', 'src': '10.0.0.1', 'dst': '10.0.0.3', 'dst_port': 22, 'action': 'deny'}
+  ACL s2: {'proto': 'icmp', 'src': '10.0.0.2', 'dst': '10.0.0.4', 'action': 'deny'}
+s2 ligou-se: ACL na tabela 0, table-miss na tabela 1
+  ACL s1: {'proto': 'tcp', 'src': '10.0.0.1', 'dst': '10.0.0.3', 'dst_port': 22, 'action': 'deny'}
+  ACL s1: {'proto': 'icmp', 'src': '10.0.0.2', 'dst': '10.0.0.4', 'action': 'deny'}
+s1 ligou-se: ACL na tabela 0, table-miss na tabela 1
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> ff:ff:ff:ff:ff:ff, saida FLOOD
+PACKET_IN s2 porta 3: 00:00:00:00:00:01 -> ff:ff:ff:ff:ff:ff, saida FLOOD
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida 3
+  FLOW_MOD s2 tabela 1: in_port=2 00:00:00:00:00:04 -> 00:00:00:00:00:01 => output:3
+PACKET_IN s1 porta 3: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida 1
+  FLOW_MOD s1 tabela 1: in_port=3 00:00:00:00:00:04 -> 00:00:00:00:00:01 => output:1
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida 3
+  FLOW_MOD s1 tabela 1: in_port=1 00:00:00:00:00:01 -> 00:00:00:00:00:04 => output:3
+PACKET_IN s2 porta 3: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida 2
+  FLOW_MOD s2 tabela 1: in_port=3 00:00:00:00:00:01 -> 00:00:00:00:00:04 => output:2
+s1 porta 3 MODIFY (link em cima)
+s1 porta 3 MODIFY (link em baixo)
+  s1: esquecidos 1 MACs da porta 3 e apagadas as regras da tabela 1 que a usam
+s2 porta 3 MODIFY (link em cima)
+s2 porta 3 MODIFY (link em baixo)
+  s2: esquecidos 1 MACs da porta 3 e apagadas as regras da tabela 1 que a usam
+regra removida (apagada) s2: OFPMatch(oxm_fields={'in_port': 3, 'eth_src': '00:00:00:00:00:01', 'eth_dst': '00:00:00:00:00:04'}) pacotes=2 bytes=196 duracao=4s
+regra removida (apagada) s2: OFPMatch(oxm_fields={'in_port': 2, 'eth_src': '00:00:00:00:00:04', 'eth_dst': '00:00:00:00:00:01'}) pacotes=3 bytes=294 duracao=4s
+regra removida (apagada) s1: OFPMatch(oxm_fields={'in_port': 3, 'eth_src': '00:00:00:00:00:04', 'eth_dst': '00:00:00:00:00:01'}) pacotes=3 bytes=294 duracao=4s
+regra removida (apagada) s1: OFPMatch(oxm_fields={'in_port': 1, 'eth_src': '00:00:00:00:00:01', 'eth_dst': '00:00:00:00:00:04'}) pacotes=2 bytes=196 duracao=4s
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida FLOOD
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida FLOOD
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida FLOOD
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida FLOOD
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida FLOOD
+s1 porta 3 MODIFY (link em baixo)
+  s1: esquecidos 0 MACs da porta 3 e apagadas as regras da tabela 1 que a usam
+s1 porta 3 MODIFY (link em cima)
+s2 porta 3 MODIFY (link em cima)
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida FLOOD
+PACKET_IN s2 porta 3: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida 2
+  FLOW_MOD s2 tabela 1: in_port=3 00:00:00:00:00:01 -> 00:00:00:00:00:04 => output:2
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> ff:ff:ff:ff:ff:ff, saida FLOOD
+PACKET_IN s1 porta 3: 00:00:00:00:00:04 -> ff:ff:ff:ff:ff:ff, saida FLOOD
+PACKET_IN s1 porta 1: 00:00:00:00:00:01 -> 00:00:00:00:00:04, saida 3
+  FLOW_MOD s1 tabela 1: in_port=1 00:00:00:00:00:01 -> 00:00:00:00:00:04 => output:3
+PACKET_IN s2 porta 2: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida 3
+  FLOW_MOD s2 tabela 1: in_port=2 00:00:00:00:00:04 -> 00:00:00:00:00:01 => output:3
+PACKET_IN s1 porta 3: 00:00:00:00:00:04 -> 00:00:00:00:00:01, saida 1
+  FLOW_MOD s1 tabela 1: in_port=3 00:00:00:00:00:04 -> 00:00:00:00:00:01 => output:1
+regra removida (idle_timeout) s1: OFPMatch(oxm_fields={'in_port': 1, 'eth_src': '00:00:00:00:00:01', 'eth_dst': '00:00:00:00:00:04'}) pacotes=2 bytes=196 duracao=32s
+regra removida (idle_timeout) s1: OFPMatch(oxm_fields={'in_port': 3, 'eth_src': '00:00:00:00:00:04', 'eth_dst': '00:00:00:00:00:01'}) pacotes=2 bytes=196 duracao=32s
+regra removida (idle_timeout) s2: OFPMatch(oxm_fields={'in_port': 3, 'eth_src': '00:00:00:00:00:01', 'eth_dst': '00:00:00:00:00:04'}) pacotes=3 bytes=238 duracao=32s
+regra removida (idle_timeout) s2: OFPMatch(oxm_fields={'in_port': 2, 'eth_src': '00:00:00:00:00:04', 'eth_dst': '00:00:00:00:00:01'}) pacotes=2 bytes=196 duracao=32s
